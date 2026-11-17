@@ -492,7 +492,7 @@ STATUS_STYLES = {
 
 #: Peak below this (of 32768) counts as silence -- same line core.py uses
 #: when it reports "microphone was silent".
-SILENCE_PEAK = 300
+SILENCE_PEAK = core.SIGNAL_PEAK
 
 
 def _dbfs(peak):
@@ -1207,11 +1207,7 @@ class MainWindow(QMainWindow):
             self._warned_nosignal = True
             self.set_status("recording-quiet", "Recording... (NO SIGNAL -- check mic)")
             self._pill.text.setText("NO SIGNAL -- check mic")
-            try:
-                import sounddevice as _sd
-                _dev = _sd.query_devices(kind="input")["name"]
-            except Exception:
-                _dev = "?"
+            _dev = self.recorder.input_name
             core.log.warning("recording silent for %.0fs (input device: %s)",
                              self._silent_secs, _dev)
         elif self._warned_nosignal and self._silent_secs == 0.0:

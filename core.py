@@ -19,6 +19,13 @@ from pynput import keyboard
 SAMPLE_RATE = 16000
 CHANNELS = 1
 
+# One fallback attempt per take, only after actual all-zero input samples.
+FALLBACK_SILENCE_SECONDS = 3.0
+FALLBACK_PROBE_SECONDS = 0.6
+FALLBACK_MAX_INPUTS = 8
+FALLBACK_POLL_SECONDS = 0.05
+SIGNAL_PEAK = 300
+
 PROVIDERS = {
     "groq": {
         "label":         "Groq",
@@ -250,61 +257,227 @@ def type_text(text):
             continue
 
 
+def _close_input(stream):
+    # close must still run when stop fails, e.g. after unplugging a device.
+    try:
+        stream.stop()
+    except Exception:
+        log.exception("stopping input stream failed")
+    try:
+        stream.close()
+    except Exception:
+        log.exception("closing input stream failed")
+
+
+class _RecordingInput:
+    def __init__(self, take, device):
+        self.stream = None
+        self.name = str(device)
+        self.silent_frames = 0
+        self.signal = threading.Event()
+        self.peaks = deque(maxlen=500)
+        # Probes must not grow into another recording, even if start stalls.
+        self.buffer = [] if device is None else deque(maxlen=16)
+        self.take = take
+
+    def callback(self, indata, n, time_info, status):
+        if not indata.size:
+            return
+        # int16 abs(-32768) overflows; widen before measuring.
+        peak = int(np.abs(indata.astype(np.int32)).max())
+        with self.take.lock:
+            if self.take.closed:
+                return
+            self.silent_frames = self.silent_frames + len(indata) if peak == 0 else 0
+            self.peaks.append((time.monotonic(), peak))
+            if peak >= SIGNAL_PEAK:
+                self.signal.set()
+            if self.take.source is self:
+                self.take.frames.append(indata.copy())
+            else:
+                self.buffer.append(indata.copy())
+
+
+class _RecordingTake:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cancelled = threading.Event()
+        self.finishing = False
+        self.closed = False
+        self.source = None
+        self.frames = []
+        self.worker = None
+
+
 class Recorder:
-    """Each recording is a "take" (stream + its frames). detach() hands the
-    current take to the caller without touching PipeWire, so a new start()
-    can never collide with a take that is still being finished on a worker
-    thread (trailing buffer + slow PipeWire close)."""
+    """Each take owns its frames, streams and cancellation event. Device search
+    and cleanup never hold the recorder lock used by the GUI. Detached takes
+    can finish independently, including the caller's trailing buffer."""
 
     def __init__(self):
         self._take = None
         self.lock = threading.Lock()
-        # (timestamp, chunk peak) ring for the live level meter. Appended by
-        # the audio callback, pruned on read; bounded so headless long
-        # recordings cannot grow it without a reader.
-        self._peaks = deque(maxlen=500)
+        # A slow driver from an old take must not spawn overlapping searches.
+        self._search_lock = threading.Lock()
 
     @property
     def recording(self):
-        return self._take is not None
+        with self.lock:
+            return self._take is not None
+
+    @property
+    def input_name(self):
+        with self.lock:
+            take = self._take
+        if take is not None:
+            with take.lock:
+                if take.source is not None:
+                    return take.source.name
+        return "?"
+
+    @staticmethod
+    def _open_input(take, device=None):
+        source = _RecordingInput(take, device)
+        try:
+            kwargs = {} if device is None else {"device": device}
+            source.stream = sd.InputStream(
+                samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16",
+                blocksize=800, callback=source.callback, **kwargs)
+            source.stream.start()
+            try:
+                source.name = sd.query_devices(source.stream.device)["name"]
+            except Exception:
+                source.name = str(source.stream.device)
+            return source
+        except Exception:
+            if source.stream is not None:
+                _close_input(source.stream)
+            raise
 
     def start(self):
         with self.lock:
             if self._take is not None:
                 return
-            frames = []
-            self._peaks.clear()
+            take = self._take = _RecordingTake()
+        try:
+            source = self._open_input(take)
+        except Exception:
+            take.cancelled.set()
+            with self.lock:
+                if self._take is take:
+                    self._take = None
+            raise
+        with take.lock:
+            accepted = not take.closed and not take.cancelled.is_set()
+            if accepted:
+                take.source = source
+                take.frames.extend(source.buffer)
+                source.buffer.clear()
+        if not accepted:
+            _close_input(source.stream)
+            return
+        log.info("recording from input: %s", source.name)
+        take.worker = threading.Thread(target=self._watch_silence, args=(take,), daemon=True)
+        take.worker.start()
 
-            def callback(indata, n, time_info, status):
-                frames.append(indata.copy())
-                self._peaks.append((time.monotonic(), int(np.abs(indata).max())))
+    @staticmethod
+    def _silent(take, source):
+        # Caller holds take.lock. Quiet room noise must not switch microphones.
+        return (not take.cancelled.is_set() and take.source is source
+                and source.silent_frames >= SAMPLE_RATE * FALLBACK_SILENCE_SECONDS)
 
-            stream = sd.InputStream(
-                samplerate=SAMPLE_RATE,
-                channels=CHANNELS,
-                dtype="int16",
-                callback=callback,
-            )
-            stream.start()
-            self._take = (stream, frames)
+    def _watch_silence(self, take):
+        while not take.cancelled.wait(FALLBACK_POLL_SECONDS):
+            with take.lock:
+                source = take.source
+                silent = self._silent(take, source)
+            if not silent:
+                continue
+            if not self._search_lock.acquire(timeout=FALLBACK_POLL_SECONDS):
+                continue
             try:
-                log.info("recording from input: %s", sd.query_devices(stream.device)["name"])
+                with take.lock:
+                    if not self._silent(take, source):
+                        continue
+                self._find_input(take, source)
             except Exception:
-                pass
+                log.exception("Mikrofon-Fallback: Gerätesuche fehlgeschlagen; Eingang bleibt erhalten")
+            finally:
+                self._search_lock.release()
+            return  # At most one scan per recording, including failure/no signal.
+
+    def _find_input(self, take, original):
+        devices = sd.query_devices()
+        candidates = [(i, d["name"]) for i, d in enumerate(devices)
+                      if d["max_input_channels"] > 0 and i != original.stream.device]
+        log.warning("Mikrofon-Fallback: %.1f s digitale Stille bei %s; "
+                    "prüfe %d von %d weiteren Eingängen, je höchstens %.1f s Signalprüfung",
+                    FALLBACK_SILENCE_SECONDS, original.name,
+                    min(len(candidates), FALLBACK_MAX_INPUTS), len(candidates),
+                    FALLBACK_PROBE_SECONDS)
+        for device, name in candidates[:FALLBACK_MAX_INPUTS]:
+            with take.lock:
+                if not self._silent(take, original):
+                    return
+            probe = None
+            adopted = False
+            try:
+                probe = self._open_input(take, device)
+                deadline = time.monotonic() + FALLBACK_PROBE_SECONDS
+                while not probe.signal.is_set():
+                    with take.lock:
+                        if not self._silent(take, original):
+                            return
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    take.cancelled.wait(min(FALLBACK_POLL_SECONDS, remaining))
+                with take.lock:
+                    if not self._silent(take, original):
+                        return
+                    if probe.signal.is_set():
+                        take.frames.extend(probe.buffer)
+                        probe.buffer.clear()
+                        take.source = probe
+                        adopted = True
+                if adopted:
+                    log.warning("Mikrofon-Fallback: wechsle von %s auf %s (Eingang %d), "
+                                "Signal erkannt; bisherige Aufnahme bleibt erhalten",
+                                original.name, probe.name, device)
+                    _close_input(original.stream)
+                    return
+                log.info("Mikrofon-Fallback: kein Signal bei %s (Eingang %d)", name, device)
+            except Exception:
+                log.exception("Mikrofon-Fallback: Eingang %d (%s) nicht nutzbar", device, name)
+            finally:
+                if probe is not None and not adopted:
+                    _close_input(probe.stream)
+        if not take.cancelled.is_set():
+            log.warning("Mikrofon-Fallback: kein weiterer Eingang mit Signal gefunden; "
+                        "%s bleibt aktiv. Mikrofon und Systemeinstellungen prüfen", original.name)
 
     def level(self):
         """Peak level of roughly the last 1.5 s, 0..32768 (0 when idle).
         Cheap enough to poll from a GUI timer; never touches the take."""
-        cutoff = time.monotonic() - 1.5
         with self.lock:
-            while self._peaks and self._peaks[0][0] < cutoff:
-                self._peaks.popleft()
-            return max((p for _, p in self._peaks), default=0)
+            take = self._take
+        if take is None:
+            return 0
+        cutoff = time.monotonic() - 1.5
+        with take.lock:
+            source = take.source
+            if source is None:
+                return 0
+            while source.peaks and source.peaks[0][0] < cutoff:
+                source.peaks.popleft()
+            return max((p for _, p in source.peaks), default=0)
 
     def detach(self):
         """Non-blocking: give up the current take (or None). Safe on the GUI thread."""
         with self.lock:
             take, self._take = self._take, None
+            if take is not None:
+                take.cancelled.set()
             return take
 
     @staticmethod
@@ -313,13 +486,17 @@ class Recorder:
         Blocks for hundreds of ms on PipeWire close — call from a worker."""
         if take is None:
             return None
-        stream, frames = take
-        try:
-            stream.stop()
-            stream.close()
-        except Exception:
-            # A vanished mic must not lose what was already captured.
-            log.exception("closing input stream failed")
+        take.cancelled.set()
+        with take.lock:
+            if take.finishing:
+                return None
+            take.finishing = True
+            source = take.source
+        if source is not None:
+            _close_input(source.stream)
+        with take.lock:
+            take.closed = True
+            frames = list(take.frames)
         if not frames:
             return None
         return np.concatenate(frames, axis=0)

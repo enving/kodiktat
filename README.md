@@ -51,7 +51,7 @@ fremde Server oder erkennen Deutsch nur mittelmäßig. Kodiktat dreht das um:
 - Push-to-talk (halten) oder Umschalten (antippen)
 - Hotkey: Funktionstaste, Ctrl/Alt/Shift/Super, Maus-Seitentaste – auf dem Mac **Command zweimal antippen**
 - Mindest-Haltedauer gegen versehentliche Tastendrücke
-- Pegelanzeige und Warnung bei stummem Mikrofon
+- Pegelanzeige, Warnung bei stummem Mikrofon und begrenzte Suche nach einem Eingang mit Signal
 
 **👀 Sehen, dass es läuft**
 - **Rotes Abzeichen** unter der Menüleiste (macOS): „● REC“, Laufzeit, bei Stille „NO SIGNAL“
@@ -248,14 +248,36 @@ Zeichenzahl, Dauer – nie der Text), inklusive dem benutzten **Eingabegerät**.
 
 - **Abzeichen zeigt „NO SIGNAL“ / Pegel immer 0**: Das Mikrofon liefert reine Stille. Meist ist das
   Gerät selbst die Ursache (Funkmikrofon aus, stummgeschaltet oder außer Reichweite, falsches
-  Standard-Eingabegerät). Im Log steht, welches Gerät benutzt wurde; in den Systemeinstellungen unter
-  Ton → Eingabe ein anderes wählen.
+  Standard-Eingabegerät). Nach 3 Sekunden ausschließlich digitaler Stille prüft Kodiktat einmal je
+  Aufnahme bis zu 8 weitere angeschlossene Eingänge in der Reihenfolge der Geräteliste. Jeder Eingang
+  bekommt bis zu 0,6 Sekunden Signalprüfung bei 16 kHz/Mono. Der erste mit einem Spitzenpegel von
+  mindestens 300 (von 32768) wird für diese Aufnahme übernommen. Das kann auch Raumgeräusch sein;
+  die Suche erkennt keine Sprache. Leiser Ton am bisherigen Eingang löst keinen Wechsel aus.
+  Der Fallback ändert weder das Standardgerät des Systems noch die Konfiguration.
+  Im Log steht unter `Mikrofon-Fallback`, welches Gerät übernommen wurde oder warum kein Wechsel
+  möglich war. Defekte oder inkompatible Geräte werden übersprungen. Ohne Treffer bleibt der bisherige
+  Eingang aktiv; dann unter Ton → Eingabe ein anderes Gerät wählen und eine neue Aufnahme starten.
+  Ohne gelieferte Audioblöcke lässt sich digitale Stille nicht feststellen; auch dann manuell prüfen.
+  Die Suche läuft im Hintergrund, behält die bisherige Aufnahme und endet bei Stop oder wiederkehrendem
+  Signal am bisherigen Eingang. Öffnen und Schließen hängen zusätzlich vom Audiotreiber ab und lassen
+  sich nicht hart zeitlich begrenzen. Eine alte Suche kann nach Stop keine neue Aufnahme umstellen.
 - **Text erscheint, aber nicht im Zielfenster**: macOS: Bedienungshilfen prüfen. Linux: `ydotool`
   und `/dev/uinput`.
 - **Hotkey tut nichts (Linux)**: `groups | grep input` im selben Terminal; im Start-Log muss
   `keyboard listener: evdev` stehen.
 - **Aufnahme ohne Text**: Hatte sie Ton, liegt sie als WAV in `~/.local/state/dictate/failed/`
   (nur dein Ordner, nichts wird hochgeladen, jederzeit löschbar).
+
+Der Fallback gehört zur GUI-Aufnahme über `core.Recorder`; die separate X11-Kommandozeilenvariante
+`dictate.py` hat ihren eigenen Recorder. Reproduzierbare Prüfung ohne Mikrofon, Modell oder Netzwerk:
+
+```bash
+./.venv/bin/python -m unittest discover -s tests -v
+```
+
+Die Recorder-Tests verwenden erfundene Geräte und künstliche Audiodaten. Sie prüfen digitale Stille,
+Gerätefehler, ausbleibendes Signal, gleichzeitige Pegelabfrage und Audio-Callbacks sowie Stop/Start
+während blockierter Gerätesuche oder verzögertem Schließen. Ein echter Hardwaretest bleibt separat nötig.
 
 ## 🧬 Die Ko-Familie
 
