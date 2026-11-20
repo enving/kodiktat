@@ -16,7 +16,7 @@ import numpy as np
 from PyQt6.QtCore import Qt, QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
     QMessageBox, QProgressBar, QPushButton, QSpinBox, QSystemTrayIcon, QTextEdit,
     QVBoxLayout, QWidget,
@@ -244,6 +244,12 @@ class SettingsDialog(QDialog):
         i = self.key_box.findData(self.cfg.get("key", "f9"))
         self.key_box.setCurrentIndex(max(i, 0))
         self.form.addRow("Hotkey:", self.key_box)
+        self.dji_button = QCheckBox("DJI-Verbindungstaste zweimal: Aufnahme starten/stoppen")
+        self.dji_button.setChecked(bool(self.cfg.get("dji_button_enabled", False)))
+        self.dji_button.setEnabled(sys.platform == "darwin")
+        self.dji_button.setToolTip("DJI Mic Mini über USB. macOS kann dabei auch die Lautstärke erhöhen.")
+        self.form.addRow("DJI Mic Mini:", self.dji_button)
+
 
         self.model_box = QComboBox()
         self.form.addRow("Model:", self.model_box)
@@ -452,6 +458,7 @@ class SettingsDialog(QDialog):
             "openai_api_key":        self._keys.get("openai", ""),
             "mode":                  self.mode_box.currentData(),
             "key":                   self.key_box.currentData(),
+            "dji_button_enabled":    self.dji_button.isChecked(),
             "model":                 (local_stt.model_info(self.local_language_box.currentData())["model_id"]
                                       if core.PROVIDERS[pid].get("is_local") else self.model_box.currentData()),
             "threshold":             float(self.threshold_box.value()),
@@ -793,6 +800,7 @@ class MainWindow(QMainWindow):
         self.combo = False
         self.recording_active = False
         self.listener = None
+        self.dji_monitor = None
         self._target_keys = set()
         self._last_other = None
         self._first_cmd_tap = None
@@ -989,6 +997,12 @@ class MainWindow(QMainWindow):
             self._preload_local_if_needed()
 
     def start_listener(self):
+        if sys.platform == "darwin":
+            if self.dji_monitor is None:
+                from dji_button import DjiButtonMonitor
+                self.dji_monitor = DjiButtonMonitor(self.bridge.hotkey_double_tap.emit,
+                                                    core.LOG_PATH.parent, self)
+            self.dji_monitor.configure(bool(self.cfg.get("dji_button_enabled", False)))
         if (sys.platform == "darwin" and _QUARTZ_OK
                 and self.cfg["key"] == "cmd_double_tap"):
             self._target_keys = set()

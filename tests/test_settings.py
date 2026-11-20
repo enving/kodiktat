@@ -59,6 +59,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(values["local_stt_language"], language)
                 self.assertEqual(values["model"], local_stt.model_info(language)["model_id"])
                 self.assertEqual(values["key"], "f10")
+                dlg.dji_button.setChecked(True)
+                self.assertTrue(dlg.values()["dji_button_enabled"])
                 dlg.close()
             fake_window = Mock(cfg=cfg)
             with patch.object(local_stt, "model_installed", return_value=True), patch.object(local_stt, "preload") as preload:

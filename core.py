@@ -144,6 +144,8 @@ DEFAULT_CONFIG = {
     "key":                   "f9",
     "model":                 DEFAULT_MODEL,
     "threshold":             0.0,
+    "dji_button_enabled":    False,  # macOS: USB-HID-Verbindungstaste des DJI Mic Mini
+
     "local_stt_num_threads": 4,
     "local_stt_language":    "auto",  # auto/en: v3 automatic detection; de: Primeline
     "yorik_url":             "http://127.0.0.1:8000",  # Yorik base URL (provider "yorik")
