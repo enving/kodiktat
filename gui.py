@@ -244,7 +244,7 @@ class SettingsDialog(QDialog):
         i = self.key_box.findData(self.cfg.get("key", "f9"))
         self.key_box.setCurrentIndex(max(i, 0))
         self.form.addRow("Hotkey:", self.key_box)
-        self.dji_button = QCheckBox("DJI-Verbindungstaste zweimal: Aufnahme starten/stoppen")
+        self.dji_button = QCheckBox("DJI-Verbindungstaste: einmal drücken zum Starten/Stoppen")
         self.dji_button.setChecked(bool(self.cfg.get("dji_button_enabled", False)))
         self.dji_button.setEnabled(sys.platform == "darwin")
         self.dji_button.setToolTip("DJI Mic Mini über USB. macOS kann dabei auch die Lautstärke erhöhen.")

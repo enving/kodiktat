@@ -150,8 +150,8 @@ Wer Kodiktat beim Anmelden automatisch starten will, legt einen LaunchAgent an
 ### DJI Mic Mini als Fernauslöser am Mac
 
 Mit dem per USB angeschlossenen DJI-Mic-Mini-Empfänger kann die **Verbindungstaste
-am Sender zweimal kurz** gedrückt werden, um Diktat zu starten oder zu stoppen.
-In den Einstellungen „DJI-Verbindungstaste zweimal“ aktivieren. Der normale
+am Sender einmal kurz** gedrückt werden, um Diktat zu starten oder zu stoppen.
+In den Einstellungen „DJI-Verbindungstaste“ aktivieren. Der normale
 Cmd-Doppeltipp bleibt verfügbar. Die Ein-/Austaste ist dafür nicht vorgesehen.
 
 Der Empfänger liefert dafür ein USB-HID-Lauter-Signal; Bluetooth-Zubehör ist nicht

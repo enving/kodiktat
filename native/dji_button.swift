@@ -1,6 +1,7 @@
 // Nur der USB-HID-Empfänger des DJI Mic Mini; keine Tastaturüberwachung.
 import Foundation
 import IOKit.hid
+import CoreGraphics
 
 func report(_ value: [String: Any]) {
     if let data = try? JSONSerialization.data(withJSONObject: value) {
@@ -23,5 +24,5 @@ guard status == kIOReturnSuccess else {
     FileHandle.standardError.write(Data("DJI-Zugriff fehlgeschlagen: \(status)\n".utf8))
     exit(1)
 }
-report(["event": "ready"])
+report(["event": "ready", "input_access": CGPreflightListenEventAccess()])
 CFRunLoopRun()

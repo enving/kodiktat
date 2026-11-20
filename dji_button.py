@@ -1,4 +1,4 @@
-"""DJI-Verbindungstaste am USB-Empfänger als optionaler Doppeltipp-Auslöser."""
+"""DJI-Verbindungstaste am USB-Empfänger als optionaler Aufnahme-Auslöser."""
 
 import json
 import logging
@@ -11,16 +11,14 @@ from PyQt6.QtCore import QObject, QProcess
 log = logging.getLogger('dictate')
 
 
-class DoubleTap:
-    """Nur zwei kurze, vollständig losgelassene Tastendrücke auswerten."""
+class ButtonPress:
+    """Pro Druck einmal auslösen; Wiederholungen innerhalb 700 ms ignorieren."""
     def __init__(self):
         self.reset()
 
     def reset(self):
         self.down = False
-        self.pressed = 0.0
-        self.first_release = None
-        self.last_time = None
+        self.last_press = None
 
     def feed(self, event):
         if event.get('event') == 'reset':
@@ -30,23 +28,16 @@ class DoubleTap:
         if (event.get('event') != 'button' or type(now) not in (int, float)
                 or not math.isfinite(now) or value not in (0, 1)):
             return False
-        if self.last_time is not None and now < self.last_time:
-            self.reset()
-        self.last_time = now
-        if self.first_release is not None and now - self.first_release > 0.5:
-            self.first_release = None
-        if value == 1 and not self.down:
-            self.down, self.pressed = True, now
-        elif value == 0 and self.down:
+        if value == 0:
             self.down = False
-            if now - self.pressed > 0.35:
-                self.first_release = None
-            elif self.first_release is not None:
-                self.first_release = None
-                return True
-            else:
-                self.first_release = now
-        return False
+            return False
+        if self.down:
+            return False
+        self.down = True
+        if self.last_press is not None and 0 <= now - self.last_press < .7:
+            return False
+        self.last_press = now
+        return True
 
 
 class DjiButtonMonitor(QObject):
@@ -61,7 +52,7 @@ class DjiButtonMonitor(QObject):
         self.process.readyReadStandardError.connect(self._error)
         self.process.finished.connect(self._finished)
         self.process.errorOccurred.connect(self._process_error)
-        self.detector = DoubleTap()
+        self.detector = ButtonPress()
         self.pending = b''
         self.phase = 'idle'
         self.enabled = False
@@ -129,7 +120,7 @@ class DjiButtonMonitor(QObject):
             if not isinstance(event, dict):
                 continue
             if event.get('event') == 'ready':
-                log.info('DJI-Verbindungstaste bereit (USB-HID).')
+                log.info('DJI-Helfer geöffnet; Eingabeüberwachung=%s', event.get('input_access'))
             if self.enabled and self.detector.feed(event):
-                log.info('DJI-Doppeltipp erkannt.')
+                log.info('DJI-Tastendruck erkannt.')
                 self.on_toggle()
