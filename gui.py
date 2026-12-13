@@ -666,7 +666,14 @@ class _RecBadge:
             self.reposition()
             self._win.orderFrontRegardless()
             self._visible = True
-            core.log.info("rec badge shown on %s", self.screen().localizedName())
+            from AppKit import NSScreen
+            core.log.info(
+                "rec badge shown on %s (screens=%d frame=%s visible=%s "
+                "winFrame=%s isVisible=%s level=%s occlusionState=%s)",
+                self.screen().localizedName(), len(NSScreen.screens()),
+                self.screen().frame(), self.screen().visibleFrame(),
+                self._win.frame(), self._win.isVisible(),
+                self._win.level(), self._win.occlusionState())
         except Exception:
             core.log.exception("rec badge failed")
 
@@ -920,10 +927,16 @@ class MainWindow(QMainWindow):
             # gehen bei jedem uv-/brew-Update oder Neuaufbau der .venv verloren).
             QMessageBox.warning(
                 self, "Dictate",
-                "Dictate darf noch nicht in andere Fenster tippen.\n\n"
-                "Bitte im nächsten Dialog den Zugriff erlauben "
-                "(Bedienungshilfen) -- danach landet diktierter Text "
-                "im Zielfenster.")
+                "Dictate darf nicht in andere Fenster tippen.\n\n"
+                "Bitte in Systemeinstellungen > Datenschutz & Sicherheit > "
+                "Bedienungshilfen diese Datei einschalten:\n"
+                f"{real}\n\n"
+                "Danach Dictate neu starten.")
+            try:
+                subprocess.Popen(["open", "x-apple.systempreferences:"
+                                  "com.apple.preference.security?Privacy_Accessibility"])
+            except Exception:
+                pass
             cf = ctypes.cdll.LoadLibrary(
                 "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
             k_prompt = ctypes.c_void_p.in_dll(aslib, "kAXTrustedCheckOptionPrompt")
@@ -1258,6 +1271,11 @@ class MainWindow(QMainWindow):
         # hotkey. Without this the last word tends to get clipped.
         time.sleep(0.25)
         audio = core.Recorder.finish(take)
+        try:  # TEMP-DIAGNOSE (Claude, 19.10.) wieder entfernen
+            if audio is not None:
+                open('/private/tmp/claude-502/-Users-macenving-Documents-Dev-werkzeuge/ec9a113b-2184-4f05-97be-838004b0a729/scratchpad/takes/'+time.strftime('%H%M%S')+'.wav','wb').write(core.to_wav_bytes(audio).getvalue())
+        except Exception:
+            pass
         if audio is None:
             core.log.warning("no audio captured (mic delivered no frames)")
             self.bridge.error.emit("No audio captured — check the microphone")
